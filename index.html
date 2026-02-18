@@ -1,0 +1,280 @@
+
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WorkLog Pro 6.0</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#007AFF">
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<style>
+body{font-family:-apple-system;background:#f4f6f9;margin:0}
+header{padding:15px;font-weight:700;background:white;border-bottom:1px solid #ddd}
+.section{display:none;padding:20px;padding-bottom:90px}
+.section.active{display:block}
+.card{background:white;padding:15px;border-radius:15px;margin-bottom:15px}
+label{font-weight:600;font-size:14px;margin-top:8px;display:block}
+input,select,button{width:100%;padding:8px;margin-top:4px;border-radius:10px;border:1px solid #ccc}
+button.primary{background:#007AFF;color:white;border:none}
+.tabbar{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-around;background:white;border-top:1px solid #ddd;padding:8px}
+.tabbar button{background:none;border:none;font-size:18px;color:#888}
+.tabbar button.active{color:#007AFF}
+.day{padding:8px;border:1px solid #eee;border-radius:10px;margin-bottom:6px;cursor:pointer}
+.modal{display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.4);justify-content:center;align-items:center}
+.modal-content{background:white;padding:20px;width:95%;max-width:600px;border-radius:15px;max-height:90vh;overflow:auto}
+</style>
+</head>
+<body>
+
+<header>WorkLog Pro 6.0</header>
+
+<div id="dashboard" class="section active">
+<div class="card">
+<label>Měsíc</label>
+<input type="month" id="month" onchange="updateAll()">
+</div>
+<div class="card">
+<b>Hodiny:</b> <span id="sumHours">0</span><br>
+<b>Dny:</b> <span id="sumDays">0</span><br>
+<b>Km:</b> <span id="sumKm">0</span>
+</div>
+</div>
+
+<div id="days" class="section">
+<div class="card">
+<label>Datum</label>
+<input type="date" id="newDate">
+<button class="primary" onclick="createDay()">Vytvořit den</button>
+</div>
+<div class="card">
+<h3>Dny</h3>
+<div id="dayList"></div>
+</div>
+</div>
+
+<div id="jobs" class="section">
+<div class="card">
+<label>ID zakázky</label>
+<input type="text" id="jobId">
+<label>Název zakázky</label>
+<input type="text" id="jobName">
+<button class="primary" onclick="addJobDB()">Přidat zakázku</button>
+<ul id="jobDBList"></ul>
+</div>
+</div>
+
+<div id="export" class="section">
+<div class="card">
+<button class="primary" onclick="exportExcel()">Export XLSX</button>
+</div>
+</div>
+
+<div id="modal" class="modal">
+<div class="modal-content">
+<h3>Detail dne</h3>
+<div id="modalBody"></div>
+<button onclick="closeModal()">Zavřít</button>
+</div>
+</div>
+
+<nav class="tabbar">
+<button class="active" onclick="show('dashboard',this)">🏠</button>
+<button onclick="show('days',this)">📅</button>
+<button onclick="show('jobs',this)">📂</button>
+<button onclick="show('export',this)">📤</button>
+</nav>
+
+<script>
+
+let data = JSON.parse(localStorage.getItem("wl_data")) || [];
+let jobDB = JSON.parse(localStorage.getItem("wl_jobs")) || [];
+
+function save(){localStorage.setItem("wl_data",JSON.stringify(data));}
+function saveJobs(){localStorage.setItem("wl_jobs",JSON.stringify(jobDB));}
+
+function show(id,btn){
+document.querySelectorAll(".section").forEach(s=>s.classList.remove("active"));
+document.querySelectorAll(".tabbar button").forEach(b=>b.classList.remove("active"));
+document.getElementById(id).classList.add("active");
+btn.classList.add("active");
+}
+
+function createDay(){
+if(!newDate.value)return;
+if(data.find(d=>d.date===newDate.value))return alert("Existuje");
+data.push({date:newDate.value,start:"",end:"",odoStart:0,odoEnd:0,jobs:[],fuel:[]});
+save();updateAll();
+}
+
+function renderDays(){
+dayList.innerHTML="";
+let [y,m]=month.value.split("-");
+m--;y=Number(y);
+data.forEach((d,i)=>{
+let dt=new Date(d.date);
+if(dt.getFullYear()!=y||dt.getMonth()!=m)return;
+let div=document.createElement("div");
+div.className="day";
+div.innerHTML="<b>"+d.date+"</b>";
+div.onclick=()=>openModal(i);
+dayList.appendChild(div);
+});
+}
+
+function openModal(i){
+let d=data[i];
+let html=`
+<label>Začátek práce</label>
+<input type="time" id="mStart" value="${d.start||""}">
+<label>Konec práce</label>
+<input type="time" id="mEnd" value="${d.end||""}">
+<label>Km start</label>
+<input type="number" id="mOdoS" value="${d.odoStart}">
+<label>Km konec</label>
+<input type="number" id="mOdoE" value="${d.odoEnd}">
+<button onclick="saveWork(${i})">Uložit pracovní údaje</button>
+<hr>
+<h4>Zakázky</h4>
+`;
+
+d.jobs.forEach((j,ji)=>{
+html+=jobDB.find(x=>x.id===j.id)?.name+" ("+j.start+"-"+j.end+") <button onclick='delJob("+i+","+ji+")'>X</button><br>";
+});
+
+html+=`
+<select id="mJobSel">${jobDB.map(j=>"<option value='"+j.id+"'>"+j.id+" - "+j.name+"</option>").join("")}</select>
+<label>Začátek</label><input type="time" id="mJobS">
+<label>Konec</label><input type="time" id="mJobE">
+<button onclick="addJob(${i})">Přidat zakázku</button>
+<hr>
+<h4>Tankování</h4>
+`;
+
+d.fuel.forEach((f,fi)=>{
+html+=f.time+" | "+f.odo+" km | "+f.liters+" l <button onclick='delFuel("+i+","+fi+")'>X</button><br>";
+});
+
+html+=`
+<label>Čas</label><input type="time" id="mFuelT">
+<label>Km</label><input type="number" id="mFuelO">
+<label>Litry</label><input type="number" step="0.01" id="mFuelL">
+<button onclick="addFuel(${i})">Přidat tankování</button>
+`;
+
+modalBody.innerHTML=html;
+modal.style.display="flex";
+}
+
+function closeModal(){modal.style.display="none";}
+
+function saveWork(i){
+let d=data[i];
+d.start=mStart.value;
+d.end=mEnd.value;
+d.odoStart=Number(mOdoS.value)||0;
+d.odoEnd=Number(mOdoE.value)||0;
+save();updateAll();
+}
+
+function addJob(i){
+let id=mJobSel.value;
+if(!mJobS.value||!mJobE.value)return;
+data[i].jobs.push({id:id,start:mJobS.value,end:mJobE.value});
+save();openModal(i);updateAll();
+}
+
+function delJob(i,ji){
+data[i].jobs.splice(ji,1);
+save();openModal(i);updateAll();
+}
+
+function addFuel(i){
+if(!mFuelT.value||!mFuelO.value||!mFuelL.value)return;
+data[i].fuel.push({time:mFuelT.value,odo:Number(mFuelO.value),liters:Number(mFuelL.value)});
+save();openModal(i);
+}
+
+function delFuel(i,fi){
+data[i].fuel.splice(fi,1);
+save();openModal(i);
+}
+
+function addJobDB(){
+if(!jobId.value||!jobName.value)return;
+if(jobDB.find(j=>j.id===jobId.value))return alert("ID existuje");
+jobDB.push({id:jobId.value,name:jobName.value});
+saveJobs();renderJobDB();
+jobId.value="";jobName.value="";
+}
+
+function renderJobDB(){
+jobDBList.innerHTML="";
+jobDB.forEach(j=>{
+jobDBList.innerHTML+="<li>"+j.id+" - "+j.name+"</li>";
+});
+}
+renderJobDB();
+
+function timeDiff(s,e){
+if(!s||!e)return 0;
+let a=s.split(":"),b=e.split(":");
+return (b[0]*60+Number(b[1]))-(a[0]*60+Number(a[1]));
+}
+
+function updateDashboard(){
+let [y,m]=month.value.split("-");m--;y=Number(y);
+let min=0,km=0,days=0;
+data.forEach(d=>{
+let dt=new Date(d.date);
+if(dt.getFullYear()!=y||dt.getMonth()!=m)return;
+min+=timeDiff(d.start,d.end);
+km+=d.odoEnd-d.odoStart;
+days++;
+});
+sumHours.innerText=(min/60).toFixed(2);
+sumDays.innerText=days;
+sumKm.innerText=km;
+}
+
+function updateAll(){updateDashboard();renderDays();}
+
+
+function exportExcel(){
+
+let wb=XLSX.utils.book_new();
+let detail=[[ "Datum","Start","Konec","Km start","Km konec" ]];
+let jobs=[[ "Datum","ID","Název zakázky","Start","Konec" ]];
+let fuel=[[ "Datum","Čas","Km","Litry" ]];
+
+data.forEach(d=>{
+detail.push([d.date,d.start,d.end,d.odoStart,d.odoEnd]);
+
+d.jobs.forEach(j=>{
+let jobName = jobDB.find(x=>x.id===j.id)?.name || "";
+jobs.push([d.date,j.id,jobName,j.start,j.end]);
+});
+
+d.fuel.forEach(f=>{
+fuel.push([d.date,f.time,f.odo,f.liters]);
+});
+});
+
+XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(detail),"Výkaz");
+XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(jobs),"Zakázky");
+XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(fuel),"Tankování");
+
+XLSX.writeFile(wb,"WorkLog_"+month.value+".xlsx");
+}
+
+
+month.value=new Date().toISOString().slice(0,7);
+updateAll();
+
+if("serviceWorker"in navigator){
+navigator.serviceWorker.register("service-worker.js");
+}
+
+</script>
+</body>
+</html>
